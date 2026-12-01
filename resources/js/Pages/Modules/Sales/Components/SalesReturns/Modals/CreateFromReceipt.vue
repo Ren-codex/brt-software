@@ -30,29 +30,25 @@
                         </div>
                         <div class="rfw-content">
                             <p class="rfw-title">Find the receipt</p>
-                            <div class="search-compound">
-                                <i class="ri-search-line search-lead-icon"></i>
-                                <input
-                                    v-model="receiptKeyword"
-                                    type="text"
-                                    class="search-compound-input"
-                                    placeholder="Search by receipt number, customer, or sales order"
-                                >
+                            <div class="receipt-finder">
+                                <Multiselect
+                                    v-model="selectedReceiptId"
+                                    :options="eligibleReceipts"
+                                    label="name"
+                                    value-prop="id"
+                                    track-by="name"
+                                    :searchable="true"
+                                    placeholder="Type to search by receipt no., customer, or sales order"
+                                    no-results-text="No matching receipts"
+                                    no-options-text="No receipts available for sales return"
+                                    class="form-control receipt-combobox"
+                                />
                                 <button type="button" class="search-refresh" @click="fetchReceipts" :disabled="loadingReceipts">
                                     <i :class="loadingReceipts ? 'ri-loader-4-line spinner' : 'ri-refresh-line'"></i>
                                     Refresh
                                 </button>
                             </div>
-                            <div class="select-wrapper">
-                                <select v-model="selectedReceiptId" class="form-control receipt-select">
-                                    <option :value="null" disabled>Choose a receipt...</option>
-                                    <option v-for="receipt in filteredReceipts" :key="receipt.id" :value="receipt.id">
-                                        {{ receipt.receipt_number }} — {{ receipt.customer?.name || 'No Customer' }}
-                                    </option>
-                                </select>
-                                <i class="ri-arrow-down-s-line select-chevron"></i>
-                            </div>
-                            <small v-if="!loadingReceipts && filteredReceipts.length === 0" class="help-text">
+                            <small v-if="!loadingReceipts && eligibleReceipts.length === 0" class="help-text">
                                 No receipts available for sales return.
                             </small>
                             <div v-if="selectedReceipt" class="receipt-meta">
@@ -227,8 +223,10 @@
 <script>
 import axios from 'axios';
 import { useForm } from '@inertiajs/vue3';
+import Multiselect from '@vueform/multiselect';
 
 export default {
+    components: { Multiselect },
     props: ['dropdowns', 'returnGracePeriod'],
     data() {
         return {
@@ -238,7 +236,6 @@ export default {
             saveSuccess: false,
             receipts: [],
             receiptDetail: null,
-            receiptKeyword: '',
             selectedReceiptId: null,
             form: useForm({
                 id: null,
@@ -253,40 +250,43 @@ export default {
         };
     },
     computed: {
-        filteredReceipts() {
-            const keyword = (this.receiptKeyword || '').trim().toLowerCase();
+        eligibleReceipts() {
             const windowDays = this.returnGracePeriod || 7;
             const cutoff = new Date();
             cutoff.setDate(cutoff.getDate() - windowDays);
             cutoff.setHours(0, 0, 0, 0);
 
-            return this.receipts.filter((receipt) => {
-                // Only payment-type receipts that aren't cancelled
-                if (receipt.receipt_type !== 'payment') return false;
-                if (receipt.status?.slug === 'cancelled') return false;
+            return this.receipts
+                .filter((receipt) => {
+                    // Only payment-type receipts that aren't cancelled
+                    if (receipt.receipt_type !== 'payment') return false;
+                    if (receipt.status?.slug === 'cancelled') return false;
 
-                // Within return grace period window
-                const receiptDate = receipt.receipt_date ? new Date(receipt.receipt_date) : null;
-                if (!receiptDate || receiptDate < cutoff) return false;
+                    // Within return grace period window
+                    const receiptDate = receipt.receipt_date ? new Date(receipt.receipt_date) : null;
+                    if (!receiptDate || receiptDate < cutoff) return false;
 
-                // Sales order must exist and not be in a blocked status
-                if (!receipt?.sales_order || this.isBlockedStatus(receipt.sales_order.status?.slug)) {
-                    return false;
-                }
+                    // Sales order must exist and not be in a blocked status
+                    if (!receipt?.sales_order || this.isBlockedStatus(receipt.sales_order.status?.slug)) {
+                        return false;
+                    }
 
-                if (!keyword) return true;
+                    return true;
+                })
+                .map((receipt) => {
+                    // The label carries receipt no., customer, and SO so the
+                    // dropdown's built-in search still matches all three.
+                    const label = [
+                        receipt.receipt_number,
+                        receipt.customer?.name || 'No Customer',
+                    ].join(' — ');
+                    const soNumber = receipt.sales_order?.so_number;
 
-                const haystack = [
-                    receipt.receipt_number,
-                    receipt.customer?.name,
-                    receipt.sales_order?.so_number,
-                ]
-                    .filter(Boolean)
-                    .join(' ')
-                    .toLowerCase();
-
-                return haystack.includes(keyword);
-            });
+                    return {
+                        id: receipt.id,
+                        name: soNumber ? `${label} · ${soNumber}` : label,
+                    };
+                });
         },
         selectedReceipt() {
             return this.receipts.find(receipt => Number(receipt.id) === Number(this.selectedReceiptId)) || null;
@@ -407,7 +407,6 @@ export default {
         },
         resetState() {
             this.saveSuccess = false;
-            this.receiptKeyword = '';
             this.selectedReceiptId = null;
             this.receipts = [];
             this.receiptDetail = null;
@@ -514,6 +513,13 @@ export default {
 .modal-container {
     width: min(100%, 1100px);
     max-height: 90vh;
+}
+
+/* Reserve room under Step 1 so the receipt dropdown opens below the input
+   without being clipped by the body's scroll area or hidden behind the
+   sticky footer when little else is on screen yet. */
+.modal-body {
+    min-height: 360px;
 }
 
 .modal-title-wrap {
@@ -645,45 +651,18 @@ export default {
 }
 
 /* ── Compound search bar ── */
-.search-compound {
+.receipt-finder {
     display: flex;
     align-items: center;
-    border: 1.5px solid var(--brt-c-cfe5dc);
-    border-radius: 12px;
-    background: #fff;
-    overflow: hidden;
-    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    gap: 0.5rem;
     margin-bottom: 0.65rem;
 }
 
-.search-compound:focus-within {
-    border-color: var(--brt-primary);
-    box-shadow: 0 0 0 3px rgba(var(--brt-primary-rgb), 0.12);
-}
-
-.search-lead-icon {
-    padding: 0 0.55rem 0 0.85rem;
-    color: var(--brt-c-8aab9f);
-    font-size: 1rem;
-    flex-shrink: 0;
-    line-height: 1;
-}
-
-.search-compound-input {
+/* Let the searchable dropdown fill the row beside the Refresh button. */
+.receipt-combobox {
     flex: 1;
-    border: none !important;
-    outline: none !important;
-    box-shadow: none !important;
-    background: transparent !important;
-    padding: 0.68rem 0.4rem !important;
-    font-size: 0.88rem;
-    color: #1f2937;
-    min-height: 0 !important;
-    border-radius: 0 !important;
-}
-
-.search-compound-input::placeholder {
-    color: var(--brt-c-a4bab3);
+    min-width: 0;
+    padding: 0 !important;
 }
 
 .search-refresh {
@@ -741,30 +720,7 @@ export default {
     border-color: #dc3545 !important;
 }
 
-/* ── Receipt select ── */
-.select-wrapper {
-    position: relative;
-}
-
-.receipt-select {
-    -webkit-appearance: none;
-    appearance: none;
-    padding-right: 2.5rem;
-    cursor: pointer;
-}
-
-.select-chevron {
-    position: absolute;
-    right: 0.85rem;
-    top: 50%;
-    transform: translateY(-50%);
-    color: var(--brt-muted);
-    font-size: 1.1rem;
-    pointer-events: none;
-    line-height: 1;
-}
-
-/* ── Receipt meta chips (inline below select) ── */
+/* ── Receipt meta chips (inline below the receipt finder) ── */
 .receipt-meta {
     display: flex;
     flex-wrap: wrap;
