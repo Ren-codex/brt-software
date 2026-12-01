@@ -5,8 +5,10 @@ namespace App\Services\Libraries;
 
 use App\Models\Receipt;
 use App\Models\ArInvoice;
+use App\Models\BankAccount;
 use App\Models\BankDeposit;
 use App\Models\Check;
+use Illuminate\Http\Request;
 use App\Models\SalesOrder;
 use App\Models\ListStatus;
 use App\Models\SalesOrderIncentive;
@@ -376,6 +378,111 @@ class ReceiptClass
                 'status' => true,
             ];
         });
+    }
+
+    /**
+     * Fix a payment recorded under the wrong mode.
+     *
+     * The mode is not a label (see void()), so there is no safe in-place edit:
+     * this voids the receipt — kept on the record, with the reason and who did
+     * it — and records the collection again with the right mode, in one
+     * transaction. Cash and Bank Transfer both rest in Undeposited Collections
+     * until the remittance is verified, so for them the correction is a clean
+     * swap. A cheque has a register and a clearing life of its own, so it is
+     * out of scope here and stays on the Receipts screen.
+     */
+    public function correctPaymentMode($id, $request)
+    {
+        $receipt = Receipt::with(['status', 'remittance', 'arInvoice'])->findOrFail($id);
+
+        $newMode     = trim((string) $request->payment_mode);
+        $reason      = trim((string) $request->reason);
+        $currentMode = trim((string) $receipt->payment_mode);
+
+        if (strcasecmp($currentMode, 'Check') === 0 || strcasecmp($newMode, 'Check') === 0) {
+            throw ValidationException::withMessages([
+                'payment_mode' => 'Cheque corrections are handled on the Receipts screen, because a cheque has to be registered and cleared on its own.',
+            ]);
+        }
+
+        if (strcasecmp($currentMode, $newMode) === 0) {
+            throw ValidationException::withMessages([
+                'payment_mode' => 'That is already the mode on this receipt.',
+            ]);
+        }
+
+        if (optional($receipt->status)->slug !== 'pending') {
+            throw ValidationException::withMessages([
+                'payment_mode' => 'Only a pending collection can have its mode corrected here.',
+            ]);
+        }
+
+        if ($receipt->remittance_id) {
+            throw ValidationException::withMessages([
+                'payment_mode' => 'This receipt is already part of remittance '
+                    .(optional($receipt->remittance)->remittance_no ?? '#'.$receipt->remittance_id)
+                    .'. Remove it from the remittance first.',
+            ]);
+        }
+
+        // Carry these across the void, which clears custody and undoes the record.
+        $holderId  = $receipt->held_by_employee_id;
+        $invoiceId = $receipt->ar_invoice_id;
+        $amount    = $receipt->amount_paid;
+        $date      = $receipt->receipt_date instanceof \Carbon\Carbon
+            ? $receipt->receipt_date->toDateString()
+            : $receipt->receipt_date;
+
+        // save() mints a sales incentive the first time an invoice is fully
+        // paid, but a COD collection never did (SalesOrderClass creates none).
+        // A mode correction must not quietly credit the rep, so note whether an
+        // incentive existed beforehand and undo any that the re-record adds.
+        $orderId = optional($receipt->arInvoice)->sales_order_id;
+        $hadIncentive = $orderId
+            ? SalesOrderIncentive::where('sales_order_id', $orderId)->exists()
+            : true;
+
+        // 1) Undo the wrong one: reverses its entry, restores the invoice,
+        //    clears custody, and logs who voided it and why.
+        $this->void($id, $reason);
+
+        // 2) Record it again with the right mode. save() re-applies it to the
+        //    invoice and posts the collection entry — identical for Cash and
+        //    Bank Transfer, both of which rest in Undeposited Collections.
+        $new = $this->save(new Request([
+            'ar_invoice_id' => $invoiceId,
+            'amount_paid'   => $amount,
+            'receipt_date'  => $date,
+            'payment_mode'  => $newMode,
+        ]))['data'];
+
+        // 3) Carry over who is holding it, and name the bank for a transfer so
+        //    remittance approval routes it to the right account.
+        $bankAccount = strcasecmp($newMode, 'Bank Transfer') === 0 && $request->bank_account_id
+            ? BankAccount::find($request->bank_account_id)
+            : null;
+
+        $new->update([
+            'held_by_employee_id' => $holderId,
+            'bank_account_id'     => $bankAccount?->id,
+            'bank_name'           => $bankAccount?->bank_name,
+        ]);
+
+        // Roll back any incentive the re-record invented. A pending one (not yet
+        // on a payroll) is safe to drop; one already carried into payroll is
+        // left alone — nothing here should rewrite a paid incentive.
+        if ($orderId && ! $hadIncentive) {
+            SalesOrderIncentive::where('sales_order_id', $orderId)
+                ->whereNull('payroll_id')
+                ->delete();
+        }
+
+        return [
+            'data'    => $new->fresh(['status', 'heldBy', 'bankAccount']),
+            'message' => 'Payment mode corrected.',
+            'info'    => 'The old receipt was voided for the record and re-entered as '.$newMode.'.',
+            'status'  => true,
+        ];
     }
 
     /**

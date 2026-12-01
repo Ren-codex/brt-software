@@ -37,6 +37,9 @@ class RemittanceController extends Controller
             case 'my_holdings':
                 return $this->remittance->myHoldings();
             break;
+            case 'cash_on_drawer':
+                return $this->remittance->cashOnDrawerByRep($request);
+            break;
             case 'field-collections':
                 return $this->remittance->fieldCollections($request);
             break;

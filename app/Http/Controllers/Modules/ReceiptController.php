@@ -196,6 +196,27 @@ class ReceiptController extends Controller
         return response()->json($result, ($result['status'] ?? true) ? 200 : 422);
     }
 
+    /**
+     * Fix a payment recorded under the wrong mode. Voids the receipt (kept on
+     * the record, with a reason) and re-records it with the right mode in one
+     * transaction. Approver-gated, like void — a rep cannot re-mode their own
+     * collection.
+     */
+    public function correctMode($id, Request $request)
+    {
+        $this->authorizePermission('sales', 'receipts', 'approver');
+
+        $request->validate([
+            'payment_mode'    => 'required|string|in:Cash,Bank Transfer',
+            'bank_account_id' => 'required_if:payment_mode,Bank Transfer|nullable|integer|exists:bank_accounts,id',
+            'reason'          => 'required|string|max:300',
+        ]);
+
+        $result = $this->handleTransaction(fn () => $this->receipt->correctPaymentMode($id, $request));
+
+        return response()->json($result, ($result['status'] ?? true) ? 200 : 422);
+    }
+
     public function destroy($id){
         $this->authorizePermission('sales', 'receipts', 'admin');
 

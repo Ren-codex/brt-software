@@ -73,6 +73,10 @@ Route::middleware(['2fa', 'auth', 'is_active'])->group(function () {
     // Undoing a payment recorded against the wrong mode. Gated in the
     // controller on receipts/approver, like confirming a cheque.
     Route::put('/receipts/{id}/void', [App\Http\Controllers\Modules\ReceiptController::class, 'void']);
+    // Fixing a mis-entered payment mode: voids the wrong receipt (kept, with a
+    // reason) and re-records it with the right mode in one transaction. Also
+    // approver-gated in the controller, since it voids.
+    Route::put('/receipts/{id}/correct-mode', [App\Http\Controllers\Modules\ReceiptController::class, 'correctMode']);
 
     // A rep's read-only view of the checks they took. No actions here: clearing
     // a check belongs to Accounting, and a rep must not discharge their own.

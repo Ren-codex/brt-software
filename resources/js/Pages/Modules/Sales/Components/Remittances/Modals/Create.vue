@@ -1,4 +1,5 @@
 <template>
+    <div class="remit-create-root">
     <div v-if="showModal" class="modal-overlay" :class="{ active: showModal }" @click.self="hide">
         <div class="modal-container" style="max-width: 900px;">
             <div class="modal-header">
@@ -20,16 +21,16 @@
                     <div v-show="currentStep === 1" class="step-content">
                         <div class="d-flex align-items-center justify-content-between mb-2">
                             <h6 class="text-primary mb-0"><i class="ri-receipt-line"></i> Receipts to Remit</h6>
-                            <button v-if="!isSalesRep" type="button" class="acct-btn-secondary" @click="toggleSelectAll">{{ allSelected ? 'Unselect All' : 'Select All' }}</button>
+                            <button type="button" class="acct-btn-secondary" @click="toggleSelectAll">{{ allSelected ? 'Unselect All' : 'Select All' }}</button>
                         </div>
 
-                        <!-- A Sales Rep must remit every pending receipt of theirs, so the
-                             checkbox column is dropped entirely: nothing here is optional. -->
+                        <!-- A Sales Rep now picks which of their own pending receipts to
+                             remit; whatever they leave unchecked stays on their drawer. -->
                         <div class="table-responsive" style="max-height: 220px; overflow:auto;">
                             <table class="table table-hover align-middle mb-0">
                                 <thead class="table-light">
                                     <tr>
-                                        <th v-if="!isSalesRep" style="width:40px"><input type="checkbox" :checked="allSelected"
+                                        <th style="width:40px"><input type="checkbox" :checked="allSelected"
                                                 @change="toggleSelectAll" /></th>
                                         <th>#</th>
                                         <th>Receipt No.</th>
@@ -45,7 +46,7 @@
                                 </thead>
                                 <tbody>
                                     <tr v-for="(order, idx) in orders" :key="order.id">
-                                        <td v-if="!isSalesRep"><input type="checkbox" :value="order.id" v-model="selectedIds" /></td>
+                                        <td><input type="checkbox" :value="order.id" v-model="selectedIds" /></td>
                                         <td>{{ idx + 1 }}</td>
                                         <td>{{ order.receipt_number || '-' }}</td>
                                         <td>{{ getCustomerName(order) }}</td>
@@ -54,11 +55,18 @@
                                         </td>
                                         <td class="text-end">{{ formatAmount(order.amount_paid) }}</td>
                                         <td>{{ getPaymentMode(order) || '-' }}</td>
-                                        <td>{{ getReceiptMode(order) }}</td>
+                                        <td>
+                                            <span>{{ getReceiptMode(order) }}</span>
+                                            <button v-if="canCorrectMode && isModeCorrectable(order)" type="button"
+                                                    class="mode-fix-btn" title="Wrong mode? Fix it"
+                                                    @click="openCorrection(order)">
+                                                <i class="ri-edit-2-line"></i>
+                                            </button>
+                                        </td>
                                         <td>{{ formatPaymentDateTime(order) }}</td>
                                     </tr>
                                     <tr v-if="orders.length === 0">
-                                        <td :colspan="isSalesRep ? 7 : 9" class="text-center text-muted">No pending sales orders found.</td>
+                                        <td :colspan="isSalesRep ? 8 : 9" class="text-center text-muted">No pending sales orders found.</td>
                                     </tr>
                                 </tbody>
                             </table>
@@ -216,6 +224,63 @@
             </div>
         </div>
     </div>
+
+        <!-- Correct a mis-entered payment mode: voids the wrong receipt (kept,
+             with a reason) and re-records it with the right mode. Approver-gated. -->
+        <div v-if="correction.show" class="modal-overlay active correction-overlay" @click.self="closeCorrection">
+            <div class="modal-container" style="max-width: 460px;">
+                <div class="modal-header">
+                    <div>
+                        <h2>Correct Payment Mode</h2>
+                        <p class="modal-subtitle mb-0">Voids the wrong receipt (kept, with a reason) and re-records it</p>
+                    </div>
+                    <button class="close-btn" @click="closeCorrection"><i class="ri-close-line"></i></button>
+                </div>
+                <div class="modal-body">
+                    <div class="correction-receipt" v-if="correction.receipt">
+                        <strong>{{ correction.receipt.receipt_number || 'Receipt' }}</strong>
+                        <span class="correction-current">Currently: {{ getReceiptMode(correction.receipt) }}</span>
+                    </div>
+
+                    <label class="form-label mt-3">Correct mode</label>
+                    <select class="form-control" v-model="correction.newMode">
+                        <option value="" disabled>Choose the correct mode…</option>
+                        <option value="Cash">Cash</option>
+                        <option value="Bank Transfer">Bank Transfer</option>
+                    </select>
+
+                    <template v-if="correction.newMode === 'Bank Transfer'">
+                        <label class="form-label mt-3">Bank</label>
+                        <select class="form-control" v-model="correction.bankAccountId">
+                            <option :value="null" disabled>Choose the bank…</option>
+                            <option v-for="b in bankAccounts" :key="b.id" :value="b.id">
+                                {{ b.bank_name }}<template v-if="b.account_name"> — {{ b.account_name }}</template>
+                            </option>
+                        </select>
+                    </template>
+
+                    <label class="form-label mt-3">Reason</label>
+                    <textarea class="form-control" rows="2" v-model="correction.reason"
+                              placeholder="e.g. rep tagged a bank transfer as cash"></textarea>
+
+                    <div v-if="correction.error" class="text-danger small mt-2">{{ correction.error }}</div>
+
+                    <div class="correction-note mt-3">
+                        <i class="ri-information-line"></i>
+                        <span>The receipt gets a new OR number; the old one stays, voided, for the record.</span>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-cancel" @click="closeCorrection">Cancel</button>
+                    <button type="button" class="btn btn-save" :disabled="correction.saving" @click="submitCorrection">
+                        <i class="ri-save-line" v-if="!correction.saving"></i>
+                        <i class="ri-loader-4-line spinner" v-else></i>
+                        {{ correction.saving ? 'Saving…' : 'Void & Re-record' }}
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
 </template>
 
 <script>
@@ -237,6 +302,16 @@ export default {
                 total_amount: 0,
             }),
             saveSuccess: false,
+            bankAccounts: [],
+            correction: {
+                show: false,
+                receipt: null,
+                newMode: '',
+                bankAccountId: null,
+                reason: '',
+                saving: false,
+                error: '',
+            },
         };
     },
     computed: {
@@ -252,6 +327,14 @@ export default {
             const roles = this.$page.props.roles ?? [];
             const hasSalesAdmin = (this.$page.props.permissions?.sales?._module ?? []).includes('admin');
             return roles.includes('Sales Rep') && !!this.$page.props.user?.data?.employee_id && !hasSalesAdmin;
+        },
+        // Fixing a mode voids and re-records, so it asks for the same approver
+        // grant as voiding a receipt — a rep cannot re-mode their own collection.
+        canCorrectMode() {
+            const sales = this.$page.props.permissions?.sales ?? {};
+            const receipts = sales.receipts ?? [];
+            const moduleAdmin = (sales._module ?? []).includes('admin');
+            return receipts.includes('approver') || moduleAdmin;
         },
         allSelected() {
             return this.orders.length > 0 && this.selectedIds.length === this.orders.length;
@@ -327,8 +410,9 @@ export default {
                         // Assume data is array
                         this.orders = res.data.data || res.data;
                         if (this.isSalesRep) {
-                            // A Sales Rep has no picker to skip receipts with — every
-                            // pending receipt of theirs is remitted, always.
+                            // Pre-checked for convenience — the common case is still
+                            // "remit everything" — but the rep can now uncheck any
+                            // receipts they want to keep holding on their drawer.
                             this.selectedIds = this.orders.map(o => o.id);
                         } else {
                             // Reset selectedIds to only those still present
@@ -350,6 +434,53 @@ export default {
             // How the customer actually paid this receipt — Cash, Bank Transfer
             // or Check — as opposed to whether it was a cash or credit sale.
             return String(order?.payment_mode || '').trim() || '-';
+        },
+        isModeCorrectable(order) {
+            // Cheque has a register and clearing life of its own, handled on the
+            // Receipts screen — only Cash/Bank Transfer are swapped here.
+            const m = String(this.getReceiptMode(order) || '').trim().toLowerCase();
+            return m === 'cash' || m === 'bank transfer';
+        },
+        openCorrection(order) {
+            this.correction = {
+                show: true, receipt: order, newMode: '',
+                bankAccountId: null, reason: '', saving: false, error: '',
+            };
+            if (!this.bankAccounts.length) this.fetchBankAccounts();
+        },
+        closeCorrection() {
+            this.correction.show = false;
+        },
+        fetchBankAccounts() {
+            axios.get('/bank-accounts/payment-options')
+                .then(res => { this.bankAccounts = res.data || []; })
+                .catch(() => { this.bankAccounts = []; });
+        },
+        submitCorrection() {
+            const c = this.correction;
+            if (!c.newMode) { c.error = 'Choose the correct mode.'; return; }
+            if (c.newMode === 'Bank Transfer' && !c.bankAccountId) { c.error = 'Choose which bank it went to.'; return; }
+            if (!c.reason.trim()) { c.error = 'Say why — it stays on the record.'; return; }
+            c.saving = true; c.error = '';
+            axios.put(`/receipts/${c.receipt.id}/correct-mode`, {
+                payment_mode: c.newMode,
+                bank_account_id: c.newMode === 'Bank Transfer' ? c.bankAccountId : null,
+                reason: c.reason.trim(),
+            })
+            .then(() => {
+                c.saving = false;
+                this.correction.show = false;
+                // Reload: the voided receipt drops off and the corrected one
+                // (a new OR number) appears, ready to select.
+                this.fetchPending();
+            })
+            .catch(err => {
+                c.saving = false;
+                c.error = err.response?.data?.errors?.payment_mode?.[0]
+                    || err.response?.data?.message
+                    || err.response?.data?.info
+                    || 'Could not correct the mode.';
+            });
         },
         normalizeSalesPaymentMode(order) {
             return String(this.getPaymentMode(order) || '').trim().toLowerCase();
@@ -643,5 +774,72 @@ export default {
         height: 48px;
         font-size: 1.6rem;
     }
+}
+
+/* ── Correct-mode affordance + its nested modal ── */
+.mode-fix-btn {
+    margin-left: 0.4rem;
+    border: 1px solid var(--brt-c-cfe5dc, #cfe5dc);
+    background: #fff;
+    color: var(--brt-primary, #3d8d7a);
+    border-radius: 7px;
+    width: 24px;
+    height: 24px;
+    font-size: 0.82rem;
+    line-height: 1;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.mode-fix-btn:hover {
+    background: var(--brt-c-eef8f4, #eef8f4);
+    border-color: var(--brt-primary, #3d8d7a);
+}
+
+/* Sits above the Prepare Remittance modal (which this component scopes to 50). */
+.correction-overlay {
+    z-index: 1200 !important;
+}
+
+.correction-receipt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    background: var(--brt-c-f4f9f7, #f4f9f7);
+    border: 1px solid var(--brt-c-cfe5dc, #e6ede9);
+    border-radius: 9px;
+}
+
+.correction-current {
+    font-size: 0.78rem;
+    color: var(--brt-muted, #6b8c85);
+}
+
+.form-label {
+    display: block;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--brt-ink, #16322e);
+    margin-bottom: 0.25rem;
+}
+
+.correction-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.4rem;
+    font-size: 0.76rem;
+    color: #92400e;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-radius: 8px;
+    padding: 0.5rem 0.65rem;
+}
+
+.correction-note i {
+    color: #b45309;
+    margin-top: 1px;
+    flex-shrink: 0;
 }
 </style>

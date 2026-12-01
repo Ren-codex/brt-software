@@ -27,9 +27,10 @@
                                         <strong class="cash-on-hand-value">{{ formatCurrency(myHoldings.total_amount) }}</strong>
                                         <span class="cash-on-hand-sub">{{ myHoldings.receipt_count }} unremitted receipt{{ myHoldings.receipt_count !== 1 ? 's' : '' }}</span>
                                     </div>
-                                    <div class="cash-on-hand-card" v-else>
+                                    <div class="cash-on-hand-card cash-drawer-card" v-else @click="openDrawerModal" role="button" title="View cash on drawer per rep">
                                         <span class="cash-on-hand-label">Total Cash on Hand</span>
                                         <strong class="cash-on-hand-value">{{ formatCurrency(metrics.total_cash_on_hand) }}</strong>
+                                        <span class="cash-on-hand-sub"><i class="ri-list-check-2"></i> View by rep</span>
                                     </div>
                                     <div class="cash-on-hand-card undeposited-card" v-if="!isSalesRep" @click="switchTab('undeposited')" title="View undeposited remittances">
                                         <span class="cash-on-hand-label">Undeposited Cash</span>
@@ -363,6 +364,42 @@
                 />
             </div>
         </div>
+
+        <!-- Cash on Drawer by rep (admin): what the Total Cash on Hand figure
+             is made of and whose drawer each peso sits in. -->
+        <div v-if="showDrawerModal" class="modal-overlay active" @click.self="showDrawerModal = false">
+            <div class="modal-container modal-md">
+                <div class="modal-header">
+                    <div class="d-flex align-items-center gap-2">
+                        <div class="modal-header-icon"><i class="ri-wallet-3-line"></i></div>
+                        <div>
+                            <span class="drawer-modal-kicker">Total Cash on Hand · {{ formatCurrency(cashOnDrawer.total_amount) }}</span>
+                            <h2>Cash on Drawer by Rep</h2>
+                        </div>
+                    </div>
+                    <button type="button" class="close-btn" @click="showDrawerModal = false"><i class="ri-close-line"></i></button>
+                </div>
+                <div class="modal-body">
+                    <div class="cash-drawer-row" v-for="rep in cashOnDrawer.reps" :key="rep.rep_id">
+                        <span class="cash-drawer-rep">{{ rep.rep_name }}</span>
+                        <span class="cash-drawer-amt">{{ formatCurrency(rep.total_amount) }}<small class="cash-drawer-count">{{ rep.receipt_count }}</small></span>
+                    </div>
+                    <div class="cash-drawer-row muted" v-if="cashOnDrawer.in_transit && cashOnDrawer.in_transit.receipt_count > 0">
+                        <span class="cash-drawer-rep">With drivers / in transit</span>
+                        <span class="cash-drawer-amt">{{ formatCurrency(cashOnDrawer.in_transit.total_amount) }}<small class="cash-drawer-count">{{ cashOnDrawer.in_transit.receipt_count }}</small></span>
+                    </div>
+                    <div class="cash-drawer-row muted" v-if="cashOnDrawer.unassigned && cashOnDrawer.unassigned.receipt_count > 0">
+                        <span class="cash-drawer-rep">Unassigned / walk-in</span>
+                        <span class="cash-drawer-amt">{{ formatCurrency(cashOnDrawer.unassigned.total_amount) }}<small class="cash-drawer-count">{{ cashOnDrawer.unassigned.receipt_count }}</small></span>
+                    </div>
+                    <div class="cash-drawer-empty" v-if="drawerBreakdownEmpty">No cash on hand right now.</div>
+                    <div class="cash-drawer-total" v-if="!drawerBreakdownEmpty">
+                        <span>Total Cash on Hand</span>
+                        <span>{{ formatCurrency(cashOnDrawer.total_amount) }}</span>
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 </template>
 
@@ -413,6 +450,15 @@ export default {
                 total_amount: 0,
                 receipt_count: 0,
             },
+            // Admin-only: what the single "Total Cash on Hand" figure is made
+            // of, broken down by whose drawer the money is sitting in.
+            cashOnDrawer: {
+                reps: [],
+                in_transit: { total_amount: 0, receipt_count: 0 },
+                unassigned: { total_amount: 0, receipt_count: 0 },
+                total_amount: 0,
+            },
+            showDrawerModal: false,
             undepositedSummary: {
                 total_amount: 0,
                 count: 0,
@@ -432,6 +478,12 @@ export default {
             const hasSalesAdmin = (this.$page.props.permissions?.sales?._module ?? []).includes('admin');
             return roles.includes('Sales Rep') && !!this.$page.props.user?.data?.employee_id && !hasSalesAdmin;
         },
+        drawerBreakdownEmpty() {
+            const d = this.cashOnDrawer || {};
+            return (d.reps || []).length === 0
+                && !(d.in_transit && d.in_transit.receipt_count > 0)
+                && !(d.unassigned && d.unassigned.receipt_count > 0);
+        },
     },
     created() {
         this.debouncedSearch = _.debounce(this.fetch, 500);
@@ -441,6 +493,7 @@ export default {
         } else {
             this.fetchMetrics();
             this.fetchUndepositedSummary();
+            this.fetchCashOnDrawer();
         }
     },
     mounted() {
@@ -451,6 +504,7 @@ export default {
             } else {
                 this.fetchMetrics();
                 this.fetchUndepositedSummary();
+                this.fetchCashOnDrawer();
             }
         });
     },
@@ -542,6 +596,15 @@ export default {
             axios.get('/remittances', { params: { option: 'my_holdings' } })
                 .then(res => { this.myHoldings = res.data; })
                 .catch(err => console.error(err));
+        },
+        fetchCashOnDrawer() {
+            axios.get('/remittances', { params: { option: 'cash_on_drawer' } })
+                .then(res => { this.cashOnDrawer = res.data; })
+                .catch(err => console.error(err));
+        },
+        openDrawerModal() {
+            this.showDrawerModal = true;
+            this.fetchCashOnDrawer();
         },
         fetchMetrics() {
             axios.get('/remittances', {
@@ -679,5 +742,87 @@ export default {
     margin-top: 0.15rem;
     font-size: 0.72rem;
     color: var(--brt-c-5f7f77);
+}
+
+/* Cash on Drawer — the admin's Total Cash on Hand card opens a per-rep modal */
+.cash-drawer-card {
+    cursor: pointer;
+    transition: box-shadow 0.15s ease;
+}
+
+.cash-drawer-card:hover {
+    box-shadow: 0 10px 22px rgba(var(--brt-c-16423c-rgb), 0.16);
+}
+
+.cash-drawer-card .cash-on-hand-sub i {
+    margin-right: 0.2rem;
+}
+
+.drawer-modal-kicker {
+    display: block;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--brt-c-5f7f77);
+}
+
+.cash-drawer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.5rem 0;
+    font-size: 0.86rem;
+    border-bottom: 1px solid rgba(var(--brt-c-16423c-rgb), 0.08);
+}
+
+.cash-drawer-row.muted .cash-drawer-rep,
+.cash-drawer-row.muted .cash-drawer-amt {
+    color: var(--brt-c-5f7f77);
+    font-style: italic;
+}
+
+.cash-drawer-rep {
+    color: var(--brt-c-16423c);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cash-drawer-amt {
+    font-weight: 700;
+    color: var(--brt-c-16423c);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.cash-drawer-count {
+    margin-left: 0.3rem;
+    font-weight: 600;
+    color: var(--brt-c-5f7f77);
+}
+
+.cash-drawer-count::before { content: "("; }
+.cash-drawer-count::after { content: ")"; }
+
+.cash-drawer-empty {
+    font-size: 0.85rem;
+    color: var(--brt-c-5f7f77);
+    text-align: center;
+    padding: 1.25rem 0;
+}
+
+.cash-drawer-total {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 0.5rem;
+    padding-top: 0.6rem;
+    border-top: 2px solid rgba(var(--brt-c-16423c-rgb), 0.18);
+    font-weight: 800;
+    font-size: 0.9rem;
+    color: var(--brt-c-16423c);
 }
 </style>

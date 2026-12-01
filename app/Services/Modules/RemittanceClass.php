@@ -325,10 +325,11 @@ class RemittanceClass
             ]);
         }
 
-        // A Sales Rep has no checkbox in the UI and must remit every pending
-        // receipt of theirs — but that's only enforced client-side unless we
-        // re-check it here, since this endpoint otherwise trusts whatever
-        // receipt ids are posted.
+        // A Sales Rep may now choose which of their own pending receipts to
+        // remit — they no longer have to turn in every collection at once, so
+        // anything they hold back simply stays as their cash on drawer. We
+        // still re-check ownership here, since this endpoint otherwise trusts
+        // whatever receipt ids are posted: a rep may only remit their own.
         $user = Auth::user();
         // null = a sales administrator, unrestricted. Any other value filters,
         // and -1 matches nothing: a user with no employee record sees no one's
@@ -341,12 +342,6 @@ class RemittanceClass
             if ($receiptIds->diff($ownPendingReceiptIds)->isNotEmpty()) {
                 throw ValidationException::withMessages([
                     'receipts' => 'You may only remit your own pending receipts.',
-                ]);
-            }
-
-            if ($ownPendingReceiptIds->diff($receiptIds)->isNotEmpty()) {
-                throw ValidationException::withMessages([
-                    'receipts' => 'All of your pending receipts must be included in this remittance.',
                 ]);
             }
         }
@@ -554,6 +549,92 @@ class RemittanceClass
         return response()->json([
             'total_amount'  => (float) ($receipts->total_amount ?? 0),
             'receipt_count' => (int)   ($receipts->receipt_count ?? 0),
+        ]);
+    }
+
+    /**
+     * Cash still in each sales rep's drawer — collected, not yet remitted —
+     * so an administrator can see what the single "Total Cash on Hand" figure
+     * is made of and whose drawer each peso sits in, now that a rep can hold
+     * part of a day's collections back.
+     *
+     * Each rep row mirrors that rep's own "Cash on Drawer" card: their sale,
+     * and the money is with them (or an old pre-custody record with no holder).
+     * Money a driver is still carrying, and collections with no rep at all, are
+     * bucketed on their own so the rows always reconcile to the org-wide total.
+     */
+    public function cashOnDrawerByRep($request)
+    {
+        // null = a sales administrator, unrestricted; a scoped rep only ever
+        // sees their own drawer. The admin card is the only caller today, but
+        // scoping keeps this honest if a rep ever reaches it.
+        $employeeId = app(PermissionService::class)->salesScopeEmployeeId(Auth::user());
+
+        $receipts = Receipt::query()
+            ->whereNull('remittance_id')
+            ->whereHas('status', fn ($q) => $q->where('slug', 'pending'))
+            ->where(function ($q) {
+                $q->whereNull('receipt_type')->orWhere('receipt_type', '!=', 'refund');
+            })
+            ->when($employeeId, function ($query) use ($employeeId) {
+                $query->whereHas('arInvoice.sales_order', function ($so) use ($employeeId) {
+                    $so->where('sales_rep_id', $employeeId)
+                        ->orWhere('added_by_id', Auth::id() ?? -1);
+                });
+            })
+            ->with(['arInvoice.sales_order.salesRep'])
+            ->get();
+
+        $reps = [];
+        $inTransit  = ['total_amount' => 0.0, 'receipt_count' => 0];
+        $unassigned = ['total_amount' => 0.0, 'receipt_count' => 0];
+
+        foreach ($receipts as $receipt) {
+            $order  = optional($receipt->arInvoice)->sales_order;
+            $repId  = $order?->sales_rep_id;
+            $heldBy = $receipt->held_by_employee_id;
+            $amount = (float) $receipt->amount_paid;
+
+            // In the rep's own drawer: their sale, and either they are holding
+            // it or nobody is yet (a pre-custody record).
+            if ($repId && ($heldBy === null || (int) $heldBy === (int) $repId)) {
+                if (! isset($reps[$repId])) {
+                    $rep = $order->salesRep;
+                    $name = optional($rep)->fullname
+                        ?: trim((optional($rep)->firstname ?? '') . ' ' . (optional($rep)->lastname ?? ''));
+                    $reps[$repId] = [
+                        'rep_id'        => (int) $repId,
+                        'rep_name'      => $name !== '' ? $name : 'Sales Rep #' . $repId,
+                        'total_amount'  => 0.0,
+                        'receipt_count' => 0,
+                    ];
+                }
+                $reps[$repId]['total_amount']  += $amount;
+                $reps[$repId]['receipt_count'] += 1;
+            } elseif ($heldBy !== null) {
+                // Someone other than the owning rep is holding it — a driver or
+                // checker still carrying it in from the field.
+                $inTransit['total_amount']  += $amount;
+                $inTransit['receipt_count'] += 1;
+            } else {
+                // No rep on the sale (walk-in) and nobody is holding it.
+                $unassigned['total_amount']  += $amount;
+                $unassigned['receipt_count'] += 1;
+            }
+        }
+
+        $rows = collect($reps)->sortByDesc('total_amount')->values()->all();
+
+        return response()->json([
+            'reps'         => $rows,
+            'in_transit'   => $inTransit,
+            'unassigned'   => $unassigned,
+            'total_amount' => round(
+                collect($rows)->sum('total_amount')
+                    + $inTransit['total_amount']
+                    + $unassigned['total_amount'],
+                2
+            ),
         ]);
     }
 
