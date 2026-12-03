@@ -91,7 +91,7 @@
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr v-for="row in agingRows" :key="row.supplier_id" :class="{ 'has-overdue': row.has_overdue }">
+                                <tr v-for="row in pagedAgingRows" :key="row.supplier_id" :class="{ 'has-overdue': row.has_overdue }">
                                     <td class="fw-semibold">{{ row.supplier_name }}</td>
                                     <td class="text-center">
                                         <span class="count-chip">{{ row.record_count }}</span>
@@ -106,6 +106,7 @@
                             </tbody>
                         </table>
                     </div>
+                    <ClientPagination v-model="agingPage" :total="agingRows.length" :per-page="perPage" noun="suppliers" class="px-3" />
                 </div>
             </div>
 
@@ -143,7 +144,7 @@
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr v-for="row in receivingRows" :key="row.id">
+                                <tr v-for="row in pagedReceivingRows" :key="row.id">
                                     <td class="font-monospace">{{ row.received_no }}</td>
                                     <td>{{ row.supplier_name }}</td>
                                     <td>{{ row.received_date }}</td>
@@ -166,6 +167,7 @@
                             </tbody>
                         </table>
                     </div>
+                    <ClientPagination v-model="receivingPage" :total="receivingRows.length" :per-page="perPage" noun="records" class="px-3" />
                 </div>
             </div>
         </template>
@@ -177,10 +179,11 @@
 import { router } from "@inertiajs/vue3";
 import MainLayout from "@/Shared/Layouts/Main.vue";
 import AccountingLayout from "@/Pages/Modules/Accounting/AccountingLayout.vue";
+import ClientPagination from "@/Shared/Components/ClientPagination.vue";
 
 export default {
     layout: [MainLayout, AccountingLayout],
-    components: {},
+    components: { ClientPagination },
     props: {
         stats:         Object,
         dataReady:     Boolean,
@@ -194,7 +197,20 @@ export default {
             asOf:        this.filters?.as_of    || '',
             keyword:     this.filters?.keyword  || '',
             exportOpen:  false,
+            perPage:       15,
+            agingPage:     1,
+            receivingPage: 1,
         };
+    },
+    computed: {
+        pagedAgingRows() {
+            const start = (this.agingPage - 1) * this.perPage;
+            return this.agingRows.slice(start, start + this.perPage);
+        },
+        pagedReceivingRows() {
+            const start = (this.receivingPage - 1) * this.perPage;
+            return this.receivingRows.slice(start, start + this.perPage);
+        },
     },
     methods: {
         applyFilter() {

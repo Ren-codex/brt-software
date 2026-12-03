@@ -75,7 +75,7 @@
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            <tr v-for="row in agingRows" :key="row.customer_id" :class="{ 'has-overdue': row.has_overdue }">
+                                            <tr v-for="row in pagedAgingRows" :key="row.customer_id" :class="{ 'has-overdue': row.has_overdue }">
                                                 <td class="fw-semibold">{{ row.customer_name }}</td>
                                                 <td class="text-center">
                                                     <span class="invoice-count-chip">{{ row.invoice_count }}</span>
@@ -90,6 +90,7 @@
                                         </tbody>
                                     </table>
                                 </div>
+                                <ClientPagination v-model="agingPage" :total="agingRows.length" :per-page="perPage" noun="customers" class="px-3" />
                             </div>
                         </div>
 
@@ -124,7 +125,7 @@
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            <tr v-for="inv in invoiceRows" :key="inv.id">
+                                            <tr v-for="inv in pagedInvoiceRows" :key="inv.id">
                                                 <td class="font-monospace">{{ inv.invoice_number }}</td>
                                                 <td>{{ inv.customer_name }}</td>
                                                 <td>{{ inv.invoice_date }}</td>
@@ -147,6 +148,7 @@
                                         </tbody>
                                     </table>
                                 </div>
+                                <ClientPagination v-model="invoicePage" :total="invoiceRows.length" :per-page="perPage" noun="invoices" class="px-3" />
                             </div>
                         </div>
                     </template>
@@ -158,10 +160,11 @@
 import { router } from "@inertiajs/vue3";
 import MainLayout from "@/Shared/Layouts/Main.vue";
 import AccountingLayout from "@/Pages/Modules/Accounting/AccountingLayout.vue";
+import ClientPagination from "@/Shared/Components/ClientPagination.vue";
 
 export default {
     layout: [MainLayout, AccountingLayout],
-    components: {},
+    components: { ClientPagination },
     props: {
         stats: Object,
         dataReady: Boolean,
@@ -174,7 +177,20 @@ export default {
         return {
             asOf: this.filters?.as_of || '',
             keyword: this.filters?.keyword || '',
+            perPage: 15,
+            agingPage: 1,
+            invoicePage: 1,
         };
+    },
+    computed: {
+        pagedAgingRows() {
+            const start = (this.agingPage - 1) * this.perPage;
+            return this.agingRows.slice(start, start + this.perPage);
+        },
+        pagedInvoiceRows() {
+            const start = (this.invoicePage - 1) * this.perPage;
+            return this.invoiceRows.slice(start, start + this.perPage);
+        },
     },
     methods: {
         applyFilter() {
