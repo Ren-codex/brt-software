@@ -101,6 +101,10 @@ Route::middleware(['2fa', 'auth', 'is_active'])->group(function () {
         ->middleware('permission:sales,remittances,view');
     Route::post('/remittances/{id}/remit', [App\Http\Controllers\RemittanceController::class, 'remit'])
         ->middleware('permission:sales,remittances,approver')->name('remittances.remit');
+    // Fix a receipt's payment mode while the remittance is still being verified.
+    // Voids + re-records the receipt, so it is gated like the receipt void.
+    Route::put('/remittances/{id}/receipts/{receiptId}/correct-mode', [App\Http\Controllers\RemittanceController::class, 'correctReceiptMode'])
+        ->middleware('permission:sales,receipts,approver');
 
     // Make revenue reports available to all authenticated users (not just administrators)
     Route::get('/api/revenue-reports', [App\Http\Controllers\Modules\RevenueReportController::class, 'index']);

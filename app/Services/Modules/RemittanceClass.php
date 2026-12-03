@@ -534,6 +534,67 @@ class RemittanceClass
         ];
     }
 
+    /**
+     * Fix the payment mode of one receipt still inside a remittance that is
+     * awaiting verification.
+     *
+     * The receipt is locked into the remittance, and the audited correction
+     * (ReceiptClass::correctPaymentMode) refuses a receipt that is in one — for
+     * good reason. So it is lifted out, corrected through that same void +
+     * re-record (which keeps the cheque register, the invoice and the ledger
+     * right), and the corrected receipt is dropped back in, all in one
+     * transaction. Only allowed while the remittance is still for-verification;
+     * once liquidated the money has been banked and must not move.
+     */
+    public function correctReceiptMode($remittanceId, $receiptId, $request)
+    {
+        $remittance = Remittance::with('status')->findOrFail($remittanceId);
+
+        if (optional($remittance->status)->slug !== 'for-verification') {
+            throw ValidationException::withMessages([
+                'payment_mode' => 'Only a remittance still awaiting verification can have a receipt re-tagged.',
+            ]);
+        }
+
+        $receipt = Receipt::findOrFail($receiptId);
+        if ((int) $receipt->remittance_id !== (int) $remittance->id) {
+            throw ValidationException::withMessages([
+                'payment_mode' => 'That receipt is not part of this remittance.',
+            ]);
+        }
+
+        // Lift it out so the audited correction can run, then correct it.
+        $receipt->update([
+            'remittance_id' => null,
+            'status_id'     => $this->statusId('pending'),
+        ]);
+
+        $new = app(\App\Services\Libraries\ReceiptClass::class)
+            ->correctPaymentMode($receiptId, $request)['data'];
+
+        // Drop the corrected receipt back in — remitted, so nobody holds it.
+        $new->update([
+            'remittance_id'       => $remittance->id,
+            'status_id'           => $this->statusId('for-verification'),
+            'held_by_employee_id' => null,
+        ]);
+
+        // The amount is unchanged, but recompute from the receipts so the stored
+        // total can never drift from what the remittance actually carries.
+        $remittance->update([
+            'total_amount' => Receipt::where('remittance_id', $remittance->id)->sum('amount_paid'),
+        ]);
+
+        return [
+            'data'    => new RemittanceResource(
+                $remittance->fresh(['receipts.status', 'receipts.bankAccount', 'receipts.customer', 'status'])
+            ),
+            'status'  => true,
+            'message' => 'Payment mode corrected.',
+            'info'    => 'The receipt was re-entered with the right mode and stays on this remittance.',
+        ];
+    }
+
     public function myHoldings()
     {
         $employee = Auth::user()->employee;

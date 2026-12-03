@@ -226,6 +226,28 @@ class RemittanceController extends Controller
         ]);
     }
 
+    /**
+     * Fix the payment mode of one receipt on a remittance that is still
+     * awaiting verification. Voids the wrong receipt and re-records it with the
+     * right mode (and cheque register, if it becomes a cheque), keeping it on
+     * the remittance. Gated on receipts/approver at the route, since it voids a
+     * receipt.
+     */
+    public function correctReceiptMode(Request $request, $id, $receiptId)
+    {
+        $request->validate([
+            'payment_mode'     => 'required|string|in:Cash,Bank Transfer,Check',
+            'bank_account_id'  => 'required_if:payment_mode,Bank Transfer,Check|nullable|integer|exists:bank_accounts,id',
+            'reference_number' => 'required_if:payment_mode,Check|nullable|string|max:100',
+            'check_date'       => 'required_if:payment_mode,Check|nullable|date',
+            'reason'           => 'required|string|max:300',
+        ]);
+
+        $result = $this->handleTransaction(fn () => $this->remittance->correctReceiptMode($id, $receiptId, $request));
+
+        return response()->json($result, ($result['status'] ?? true) ? 200 : 422);
+    }
+
     public function show($id, Request $request)
     {
         return $this->print->print($id, $request);

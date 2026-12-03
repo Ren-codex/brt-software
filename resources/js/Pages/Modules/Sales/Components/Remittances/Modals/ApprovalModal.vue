@@ -1,4 +1,5 @@
 <template>
+    <div class="remit-approval-root">
     <div
         v-show="showModal"
         class="modal-overlay"
@@ -152,6 +153,12 @@
                             </div>
 
                             <span class="error-message" v-if="form.errors.received_amount">{{ form.errors.received_amount }}</span>
+
+                            <div class="retag-entry" v-if="canCorrectMode">
+                                <button type="button" class="retag-link" @click="openRetag">
+                                    <i class="ri-edit-2-line"></i> Wrong payment mode? Fix a receipt
+                                </button>
+                            </div>
                         </div>
 
                         <!-- Variance display -->
@@ -212,6 +219,81 @@
             </div>
         </div>
     </div>
+
+        <!-- Fix a receipt's payment mode while this remittance is still being
+             verified: voids + re-records it, keeping it on the remittance. -->
+        <div v-if="retag.show" class="modal-overlay active retag-overlay" @click.self="closeRetag">
+            <div class="modal-container modal-md">
+                <div class="modal-header">
+                    <div class="d-flex align-items-center gap-2">
+                        <div class="modal-header-icon"><i class="ri-edit-2-line"></i></div>
+                        <div>
+                            <h5 class="modal-title mb-0">Correct a receipt's mode</h5>
+                            <p class="modal-subtitle mb-0">Voids the receipt and re-records it with the right mode, keeping it on this remittance</p>
+                        </div>
+                    </div>
+                    <button class="close-btn" @click="closeRetag"><i class="ri-close-line"></i></button>
+                </div>
+                <div class="modal-body">
+                    <div v-for="r in retagReceipts" :key="r.id" class="retag-row">
+                        <div class="retag-row-head">
+                            <div class="retag-row-info">
+                                <strong>{{ r.receipt_number || 'Receipt' }}</strong>
+                                <span class="retag-meta">{{ r.customer?.name || '—' }} · {{ formatCurrency(r.amount_paid) }} · {{ r.payment_mode || '—' }}</span>
+                            </div>
+                            <button type="button" class="retag-btn" v-if="retag.receiptId !== r.id" @click="pickRetag(r)">
+                                <i class="ri-edit-2-line"></i> Re-tag
+                            </button>
+                        </div>
+
+                        <div v-if="retag.receiptId === r.id" class="retag-form">
+                            <label class="form-label">New mode</label>
+                            <select class="form-control form-control-sm" v-model="retag.newMode">
+                                <option value="" disabled>Choose the correct mode…</option>
+                                <option value="Cash">Cash</option>
+                                <option value="Bank Transfer">Bank Transfer</option>
+                                <option value="Check">Cheque</option>
+                            </select>
+
+                            <template v-if="retag.newMode === 'Bank Transfer' || retag.newMode === 'Check'">
+                                <label class="form-label mt-2">Bank</label>
+                                <select class="form-control form-control-sm" v-model="retag.bankAccountId">
+                                    <option :value="null" disabled>Choose the bank…</option>
+                                    <option v-for="b in bankAccounts" :key="b.id" :value="b.id">
+                                        {{ b.bank_name }}<template v-if="b.account_name"> — {{ b.account_name }}</template>
+                                    </option>
+                                </select>
+                            </template>
+
+                            <template v-if="retag.newMode === 'Check'">
+                                <label class="form-label mt-2">Cheque number</label>
+                                <input type="text" class="form-control form-control-sm" v-model="retag.referenceNumber" placeholder="e.g. 00123">
+                                <label class="form-label mt-2">Cheque date</label>
+                                <input type="date" class="form-control form-control-sm" v-model="retag.checkDate">
+                            </template>
+
+                            <label class="form-label mt-2">Reason</label>
+                            <textarea class="form-control form-control-sm" rows="2" v-model="retag.reason" placeholder="why the mode is being changed"></textarea>
+
+                            <div v-if="retag.error" class="text-danger small mt-1">{{ retag.error }}</div>
+                            <div class="retag-note mt-2">
+                                <i class="ri-information-line"></i>
+                                <span>The receipt gets a new OR number; the old one stays voided, for the record.</span>
+                            </div>
+                            <div class="retag-actions mt-2">
+                                <button type="button" class="btn btn-sm btn-cancel" @click="retag.receiptId = null">Cancel</button>
+                                <button type="button" class="btn btn-sm btn-save" :disabled="retag.saving" @click="submitRetag(r)">
+                                    <i class="ri-loader-4-line spinner" v-if="retag.saving"></i>
+                                    {{ retag.saving ? 'Saving…' : 'Void & Re-record' }}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    <p v-if="retagReceipts.length === 0" class="text-muted small text-center mb-0">No receipts to re-tag.</p>
+                </div>
+            </div>
+        </div>
+    </div>
 </template>
 
 <script>
@@ -235,18 +317,50 @@ export default {
             saveSuccess: false,
             // Which individual cheques the verifier has confirmed receiving.
             confirmedCheques: {},
+            // Fresh remittance copy after a mode correction (see activeItem).
+            localItem: null,
+            bankAccounts: [],
+            retag: {
+                show: false,
+                receiptId: null,
+                newMode: '',
+                bankAccountId: null,
+                referenceNumber: '',
+                checkDate: '',
+                reason: '',
+                saving: false,
+                error: '',
+            },
         };
     },
     computed: {
+        // The remittance we show: the live prop normally, but the fresh copy a
+        // mode correction returns once one has been made — so the table updates
+        // without leaning on the parent's reload (some parents use it to close
+        // this modal).
+        activeItem() {
+            return this.localItem || this.item;
+        },
+        // Re-moding voids + re-records a receipt, so it asks for the same
+        // approver grant as voiding one; a rep cannot re-mode their own.
+        canCorrectMode() {
+            const sales = this.$page.props.permissions?.sales ?? {};
+            const receipts = sales.receipts ?? [];
+            const moduleAdmin = (sales._module ?? []).includes('admin');
+            return receipts.includes('approver') || moduleAdmin;
+        },
+        retagReceipts() {
+            return (this.activeItem && Array.isArray(this.activeItem.receipts)) ? this.activeItem.receipts : [];
+        },
         // Amount received is captured per payment mode present on the
         // remittance's receipts, since a single remittance can bundle cash,
         // check, and bank transfer receipts together.
         paymentBreakdown() {
-            if (!this.item || !Array.isArray(this.item.receipts)) return [];
+            if (!this.activeItem || !Array.isArray(this.activeItem.receipts)) return [];
             const order = ['Cash', 'Bank Transfer'];
             const totals = {};
             const banks = {};
-            this.item.receipts.forEach(r => {
+            this.activeItem.receipts.forEach(r => {
                 const mode = r.payment_mode || 'Cash';
                 // Cheques are verified one by one below, each with its own number,
                 // bank and amount — never summed into a single "Check" line.
@@ -277,8 +391,8 @@ export default {
         // Each cheque on its own, with its number, bank and amount, so the
         // verifier confirms them one by one instead of as a combined total.
         chequeReceipts() {
-            if (!this.item || !Array.isArray(this.item.receipts)) return [];
-            return this.item.receipts
+            if (!this.activeItem || !Array.isArray(this.activeItem.receipts)) return [];
+            return this.activeItem.receipts
                 .filter(r => String(r.payment_mode || '').trim().toLowerCase() === 'check')
                 .map(r => ({
                     id: r.id,
@@ -321,8 +435,8 @@ export default {
         },
         variance() {
             if (!this.hasReceivedInput) return 0;
-            if (!this.item) return 0;
-            return Math.round(((this.totalReceived - parseFloat(this.item.total_amount)) + Number.EPSILON) * 100) / 100;
+            if (!this.activeItem) return 0;
+            return Math.round(((this.totalReceived - parseFloat(this.activeItem.total_amount)) + Number.EPSILON) * 100) / 100;
         },
         remarksPlaceholder() {
             if (this.form.status === 'Approve' && this.variance !== 0) {
@@ -333,14 +447,75 @@ export default {
     },
     methods: {
         show() {
+            this.localItem = null;
             this.form.reset();
             this.confirmedCheques = {};
+            this.resetBreakdown();
+            this.showModal = true;
+        },
+        resetBreakdown() {
             const breakdown = {};
             this.paymentBreakdown.forEach(row => {
                 breakdown[row.mode] = null;
             });
             this.form.received_breakdown = breakdown;
-            this.showModal = true;
+        },
+        openRetag() {
+            this.retag.show = true;
+            this.retag.receiptId = null;
+            if (!this.bankAccounts.length) this.fetchBankAccounts();
+        },
+        closeRetag() {
+            this.retag.show = false;
+            this.retag.receiptId = null;
+        },
+        pickRetag(receipt) {
+            this.retag.receiptId = receipt.id;
+            this.retag.newMode = '';
+            this.retag.bankAccountId = null;
+            this.retag.referenceNumber = '';
+            this.retag.checkDate = '';
+            this.retag.reason = '';
+            this.retag.error = '';
+        },
+        fetchBankAccounts() {
+            axios.get('/bank-accounts/payment-options')
+                .then(res => { this.bankAccounts = res.data || []; })
+                .catch(() => { this.bankAccounts = []; });
+        },
+        submitRetag(receipt) {
+            const t = this.retag;
+            const needsBank = t.newMode === 'Bank Transfer' || t.newMode === 'Check';
+            if (!t.newMode) { t.error = 'Choose the new mode.'; return; }
+            if (needsBank && !t.bankAccountId) { t.error = 'Choose the bank.'; return; }
+            if (t.newMode === 'Check' && !t.referenceNumber.trim()) { t.error = 'Enter the cheque number.'; return; }
+            if (t.newMode === 'Check' && !t.checkDate) { t.error = 'Enter the cheque date.'; return; }
+            if (!t.reason.trim()) { t.error = 'Say why — it stays on the record.'; return; }
+            t.saving = true; t.error = '';
+            axios.put(`/remittances/${this.activeItem.id}/receipts/${receipt.id}/correct-mode`, {
+                payment_mode: t.newMode,
+                bank_account_id: needsBank ? t.bankAccountId : null,
+                reference_number: t.newMode === 'Check' ? t.referenceNumber.trim() : null,
+                check_date: t.newMode === 'Check' ? t.checkDate : null,
+                reason: t.reason.trim(),
+            })
+            .then(res => {
+                t.saving = false;
+                // Refresh from the returned remittance so the table re-tallies by
+                // mode, and start the verifier's counts over since receipts moved.
+                this.localItem = res.data?.data || this.localItem;
+                this.confirmedCheques = {};
+                this.resetBreakdown();
+                this.retag.receiptId = null;
+                this.retag.show = false;
+            })
+            .catch(err => {
+                t.saving = false;
+                const e = err.response?.data?.errors || {};
+                t.error = e.payment_mode?.[0] || e.reference_number?.[0] || e.bank_account_id?.[0]
+                    || err.response?.data?.message || err.response?.data?.info
+                    || 'Could not correct the mode.';
+            });
         },
         isChequeConfirmed(cheque) {
             return !!this.confirmedCheques[cheque.id];
@@ -595,5 +770,100 @@ export default {
     font-size: 0.75rem;
     color: #c62828;
     margin-top: 4px;
+}
+
+/* ── Correct-a-receipt's-mode: entry link + stacked sub-modal ── */
+.retag-entry {
+    margin-top: 0.5rem;
+}
+
+.retag-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--brt-primary, #3d8d7a);
+    cursor: pointer;
+}
+
+.retag-link:hover { text-decoration: underline; }
+
+/* Sits above the verification modal (z-index 1060). */
+.retag-overlay { z-index: 1200 !important; }
+
+.retag-row {
+    border: 1px solid var(--brt-c-cfe5dc, #e6ede9);
+    border-radius: 10px;
+    padding: 0.6rem 0.75rem;
+    margin-bottom: 0.6rem;
+}
+
+.retag-row-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.retag-row-info { display: flex; flex-direction: column; min-width: 0; }
+
+.retag-meta {
+    font-size: 0.76rem;
+    color: var(--brt-muted, #6b8c85);
+}
+
+.retag-btn {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    border: 1px solid var(--brt-c-cfe5dc, #cfe5dc);
+    background: #fff;
+    color: var(--brt-primary, #3d8d7a);
+    border-radius: 7px;
+    padding: 0.25rem 0.55rem;
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.retag-btn:hover { background: var(--brt-c-eef8f4, #eef8f4); }
+
+.retag-form {
+    margin-top: 0.6rem;
+    padding-top: 0.6rem;
+    border-top: 1px dashed var(--brt-c-cfe5dc, #e6ede9);
+}
+
+.retag-form .form-label {
+    display: block;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--brt-ink, #16322e);
+    margin-bottom: 0.2rem;
+}
+
+.retag-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.4rem;
+    font-size: 0.74rem;
+    color: #92400e;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-radius: 8px;
+    padding: 0.45rem 0.6rem;
+}
+
+.retag-note i { color: #b45309; margin-top: 1px; flex-shrink: 0; }
+
+.retag-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
 }
 </style>

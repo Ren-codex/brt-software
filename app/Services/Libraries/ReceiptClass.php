@@ -393,17 +393,11 @@ class ReceiptClass
      */
     public function correctPaymentMode($id, $request)
     {
-        $receipt = Receipt::with(['status', 'remittance', 'arInvoice'])->findOrFail($id);
+        $receipt = Receipt::with(['status', 'remittance', 'arInvoice', 'registerCheck'])->findOrFail($id);
 
         $newMode     = trim((string) $request->payment_mode);
         $reason      = trim((string) $request->reason);
         $currentMode = trim((string) $receipt->payment_mode);
-
-        if (strcasecmp($currentMode, 'Check') === 0 || strcasecmp($newMode, 'Check') === 0) {
-            throw ValidationException::withMessages([
-                'payment_mode' => 'Cheque corrections are handled on the Receipts screen, because a cheque has to be registered and cleared on its own.',
-            ]);
-        }
 
         if (strcasecmp($currentMode, $newMode) === 0) {
             throw ValidationException::withMessages([
@@ -425,11 +419,20 @@ class ReceiptClass
             ]);
         }
 
+        $toCheque = strcasecmp($newMode, 'Check') === 0;
+        $chequeNumber = trim((string) ($request->reference_number ?? $request->check_number ?? ''));
+        if ($toCheque && $chequeNumber === '') {
+            throw ValidationException::withMessages([
+                'reference_number' => 'A cheque needs its number before it can be entered in the register.',
+            ]);
+        }
+
         // Carry these across the void, which clears custody and undoes the record.
-        $holderId  = $receipt->held_by_employee_id;
-        $invoiceId = $receipt->ar_invoice_id;
-        $amount    = $receipt->amount_paid;
-        $date      = $receipt->receipt_date instanceof \Carbon\Carbon
+        $holderId   = $receipt->held_by_employee_id;
+        $invoiceId  = $receipt->ar_invoice_id;
+        $customerId = $receipt->customer_id;
+        $amount     = $receipt->amount_paid;
+        $date       = $receipt->receipt_date instanceof \Carbon\Carbon
             ? $receipt->receipt_date->toDateString()
             : $receipt->receipt_date;
 
@@ -442,31 +445,56 @@ class ReceiptClass
             ? SalesOrderIncentive::where('sales_order_id', $orderId)->exists()
             : true;
 
+        $bankAccount = $request->bank_account_id ? BankAccount::find($request->bank_account_id) : null;
+
         // 1) Undo the wrong one: reverses its entry, restores the invoice,
-        //    clears custody, and logs who voided it and why.
+        //    clears custody, deletes any cheque register row, and logs the void.
         $this->void($id, $reason);
 
-        // 2) Record it again with the right mode. save() re-applies it to the
-        //    invoice and posts the collection entry — identical for Cash and
-        //    Bank Transfer, both of which rest in Undeposited Collections.
-        $new = $this->save(new Request([
-            'ar_invoice_id' => $invoiceId,
-            'amount_paid'   => $amount,
-            'receipt_date'  => $date,
-            'payment_mode'  => $newMode,
-        ]))['data'];
+        if ($toCheque) {
+            // A cheque is a promise, not money: it is NOT applied to the invoice
+            // and posts no collection entry until it clears (recordReceiptEntry
+            // skips cheques), and it goes on the register as pending.
+            $invoice = ArInvoice::find($invoiceId);
+            $new = Receipt::create([
+                'ar_invoice_id'       => $invoiceId,
+                'customer_id'         => $customerId,
+                'status_id'           => ListStatus::getBySlug('pending')?->id,
+                'receipt_number'      => Receipt::generateReceiptNumber(),
+                'receipt_type'        => 'payment',
+                'receipt_date'        => $date,
+                'amount_paid'         => $amount,
+                'balance_due'         => $invoice ? max(0, (float) $invoice->balance_due) : 0,
+                'payment_mode'        => 'Check',
+                'reference_number'    => $chequeNumber,
+                'check_date'          => $request->check_date ?: $date,
+                'bank_account_id'     => $bankAccount?->id,
+                'bank_name'           => $bankAccount?->bank_name,
+                'held_by_employee_id' => $holderId,
+            ]);
 
-        // 3) Carry over who is holding it, and name the bank for a transfer so
-        //    remittance approval routes it to the right account.
-        $bankAccount = strcasecmp($newMode, 'Bank Transfer') === 0 && $request->bank_account_id
-            ? BankAccount::find($request->bank_account_id)
-            : null;
+            app(\App\Services\Modules\CheckRegisterClass::class)->registerReceived($new, [
+                'check_number' => $chequeNumber,
+            ]);
+        } else {
+            // Cash / Bank Transfer: save() re-applies it to the invoice and posts
+            // the collection entry — identical for both (Undeposited Collections).
+            $new = $this->save(new Request([
+                'ar_invoice_id' => $invoiceId,
+                'amount_paid'   => $amount,
+                'receipt_date'  => $date,
+                'payment_mode'  => $newMode,
+            ]))['data'];
 
-        $new->update([
-            'held_by_employee_id' => $holderId,
-            'bank_account_id'     => $bankAccount?->id,
-            'bank_name'           => $bankAccount?->bank_name,
-        ]);
+            // Carry over who is holding it, and name the bank for a transfer so
+            // remittance approval routes it to the right account.
+            $isTransfer = strcasecmp($newMode, 'Bank Transfer') === 0;
+            $new->update([
+                'held_by_employee_id' => $holderId,
+                'bank_account_id'     => $isTransfer ? $bankAccount?->id : null,
+                'bank_name'           => $isTransfer ? $bankAccount?->bank_name : null,
+            ]);
+        }
 
         // Roll back any incentive the re-record invented. A pending one (not yet
         // on a payroll) is safe to drop; one already carried into payroll is
@@ -478,7 +506,7 @@ class ReceiptClass
         }
 
         return [
-            'data'    => $new->fresh(['status', 'heldBy', 'bankAccount']),
+            'data'    => $new->fresh(['status', 'heldBy', 'bankAccount', 'registerCheck']),
             'message' => 'Payment mode corrected.',
             'info'    => 'The old receipt was voided for the record and re-entered as '.$newMode.'.',
             'status'  => true,
