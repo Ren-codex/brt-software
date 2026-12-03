@@ -36,6 +36,10 @@
                         <span v-if="lastUpdatedAt" class="poll-indicator" :title="'This list refreshes automatically'">
                             <i class="ri-refresh-line"></i> {{ lastUpdatedLabel() }}
                         </span>
+                        <button class="create-btn so-refresh-btn" @click="fetch()" :disabled="loading" title="Refresh">
+                            <i class="ri-refresh-line" :class="{ spin: loading }"></i>
+                            <span>Refresh</span>
+                        </button>
                         <button class="acct-btn-secondary" @click="showBoard = true">
                             <i class="ri-truck-line me-1"></i>Deliveries
                         </button>
@@ -507,6 +511,15 @@ export default {
 .library-card-header--tools {
     flex-wrap: wrap;
     gap: 0.6rem 1rem;
+}
+
+/* Spinning refresh icon, matching the Remittances refresh. */
+.so-refresh-btn .spin {
+    animation: so-refresh-spin 0.9s linear infinite;
+}
+
+@keyframes so-refresh-spin {
+    to { transform: rotate(360deg); }
 }
 
 .header-tools {
