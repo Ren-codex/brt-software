@@ -476,11 +476,12 @@ export default {
 </script>
 
 <style scoped>
-/* Keep the module sidebar in place while the tab content scrolls, like the
-   Accounting layout: cap the container height and let the content area scroll
-   inside it, so the sidebar (a full-height flex child) stays put. */
+/* Keep the module sidebar in place while the tab content scrolls: size the
+   container to fill the page-content area (viewport minus the 70px header, the
+   top gutter and the reserved footer space) instead of a short fixed cap that
+   left an empty gap below. The content area then scrolls inside it. */
 .inventory-container {
-  max-height: 85vh;
+  height: calc(100vh - 160px);
 }
 
 .inventory-main-content {
