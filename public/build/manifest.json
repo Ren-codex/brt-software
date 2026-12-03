@@ -206,7 +206,7 @@
     "src": "public/images/sidebar/img-4.jpg"
   },
   "resources/js/app.js": {
-    "file": "assets/app-CRWPIbmV.js",
+    "file": "assets/app-BOKqWZT1.js",
     "name": "app",
     "src": "resources/js/app.js",
     "isEntry": true,
@@ -215,7 +215,7 @@
       "node_modules/vue3-apexcharts/dist/apexcharts.ssr.esm-fe46cd2d.js"
     ],
     "css": [
-      "assets/app-C33Ac3j3.css"
+      "assets/app-ByOWp4hk.css"
     ],
     "assets": [
       "assets/official-logo-D8VPb1Z4.png",

@@ -476,6 +476,23 @@ export default {
 </script>
 
 <style scoped>
+/* Keep the module sidebar in place while the tab content scrolls, like the
+   Accounting layout: cap the container height and let the content area scroll
+   inside it, so the sidebar (a full-height flex child) stays put. */
+.inventory-container {
+  max-height: 85vh;
+}
+
+.inventory-main-content {
+  min-height: 0;
+}
+
+/* The sidebar is now a fixed height, so let its tab list scroll inside rather
+   than clip the lower tabs or the footer on a short screen. */
+.inventory-sidebar-tabs {
+  overflow-y: auto;
+}
+
 .inventory-sidebar-header {
   position: relative;
 }
