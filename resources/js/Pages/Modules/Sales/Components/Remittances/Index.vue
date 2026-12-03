@@ -2,6 +2,28 @@
     <div>
         <template v-if="currentView === 'list'">
             <div>
+                <!-- Key money figures, standalone cards above the main card. -->
+                <div class="col-md-12 mb-3">
+                    <div class="remit-metrics">
+                        <div class="cash-on-hand-card" v-if="isSalesRep">
+                            <span class="cash-on-hand-label">Cash on Drawer</span>
+                            <strong class="cash-on-hand-value">{{ formatCurrency(myHoldings.total_amount) }}</strong>
+                            <span class="cash-on-hand-sub">{{ myHoldings.receipt_count }} unremitted receipt{{ myHoldings.receipt_count !== 1 ? 's' : '' }}</span>
+                        </div>
+                        <template v-else>
+                            <div class="cash-on-hand-card cash-drawer-card" @click="openDrawerModal" role="button" title="View cash on drawer per rep">
+                                <span class="cash-on-hand-label">Total Cash on Hand</span>
+                                <strong class="cash-on-hand-value">{{ formatCurrency(metrics.total_cash_on_hand) }}</strong>
+                                <span class="cash-on-hand-sub"><i class="ri-list-check-2"></i> View by rep</span>
+                            </div>
+                            <div class="cash-on-hand-card undeposited-card" @click="switchTab('undeposited')" title="View undeposited remittances">
+                                <span class="cash-on-hand-label">Undeposited Cash</span>
+                                <strong class="cash-on-hand-value">{{ formatCurrency(undepositedSummary.total_amount) }}</strong>
+                                <span class="cash-on-hand-sub">{{ undepositedSummary.count }} liquidated remittance{{ undepositedSummary.count !== 1 ? 's' : '' }} awaiting deposit</span>
+                            </div>
+                        </template>
+                    </div>
+                </div>
                 <div class="col-md-12 mb-4">
                     <div class="library-card">
                         <div class="library-card-header">
@@ -19,39 +41,32 @@
                                         <p class="header-subtitle mb-0">Manage remittances</p>
                                     </div>
                                 </div>
-                                <div class="d-flex align-items-center gap-3 flex-wrap justify-content-end">
-                                    <div class="cash-on-hand-card" v-if="isSalesRep">
-                                        <!-- What this rep is holding themselves. Money a driver
-                                             still carries is not in their drawer. -->
-                                        <span class="cash-on-hand-label">Cash on Drawer</span>
-                                        <strong class="cash-on-hand-value">{{ formatCurrency(myHoldings.total_amount) }}</strong>
-                                        <span class="cash-on-hand-sub">{{ myHoldings.receipt_count }} unremitted receipt{{ myHoldings.receipt_count !== 1 ? 's' : '' }}</span>
-                                    </div>
-                                    <div class="cash-on-hand-card cash-drawer-card" v-else @click="openDrawerModal" role="button" title="View cash on drawer per rep">
-                                        <span class="cash-on-hand-label">Total Cash on Hand</span>
-                                        <strong class="cash-on-hand-value">{{ formatCurrency(metrics.total_cash_on_hand) }}</strong>
-                                        <span class="cash-on-hand-sub"><i class="ri-list-check-2"></i> View by rep</span>
-                                    </div>
-                                    <div class="cash-on-hand-card undeposited-card" v-if="!isSalesRep" @click="switchTab('undeposited')" title="View undeposited remittances">
-                                        <span class="cash-on-hand-label">Undeposited Cash</span>
-                                        <strong class="cash-on-hand-value">{{ formatCurrency(undepositedSummary.total_amount) }}</strong>
-                                        <span class="cash-on-hand-sub">{{ undepositedSummary.count }} liquidated remittance{{ undepositedSummary.count !== 1 ? 's' : '' }} awaiting deposit</span>
-                                    </div>
-                                    <!-- The two views of money not yet remitted, kept together -->
-                                    <div class="d-flex align-items-center gap-2">
-                                        <button class="acct-btn-secondary" @click="currentView = 'field'">
-                                            <i class="ri-truck-line"></i>
-                                            Cash in the Field
-                                        </button>
-                                        <button class="acct-btn-secondary" @click="currentView = 'summary'">
-                                            <i class="ri-bar-chart-grouped-line"></i>
-                                            Pending Collections
-                                        </button>
-                                    </div>
-                                    <button v-if="can('sales', 'remittances', 'encoder')" class="acct-btn-primary" @click="openCreate">
-                                        <i class="ri-add-line"></i>
-                                        Prepare Remittance
+                                <div class="header-actions">
+                                    <button class="create-btn" @click="refresh" :disabled="loading" title="Refresh">
+                                        <i class="ri-refresh-line" :class="{ spin: loading }"></i>
+                                        <span>Refresh</span>
                                     </button>
+                                    <div class="action-menu-wrap">
+                                        <button class="create-btn action-menu-toggle" :class="{ open: menuOpen }"
+                                                @click.stop="menuOpen = !menuOpen" title="Menu" aria-label="Menu">
+                                            <i class="ri-menu-line"></i>
+                                        </button>
+                                        <template v-if="menuOpen">
+                                            <div class="action-menu-backdrop" @click="menuOpen = false"></div>
+                                            <div class="action-menu">
+                                                <button type="button" class="action-menu-item" @click="showFieldModal = true; menuOpen = false">
+                                                    <i class="ri-truck-line"></i> Cash in the Field
+                                                </button>
+                                                <button type="button" class="action-menu-item" @click="showSummaryModal = true; menuOpen = false">
+                                                    <i class="ri-bar-chart-grouped-line"></i> Pending Collections
+                                                </button>
+                                                <button v-if="can('sales', 'remittances', 'encoder')" type="button"
+                                                        class="action-menu-item action-menu-item--primary" @click="openCreate(); menuOpen = false">
+                                                    <i class="ri-add-line"></i> Prepare Remittance
+                                                </button>
+                                            </div>
+                                        </template>
+                                    </div>
                                 </div>
                         </div>
 
@@ -324,16 +339,19 @@
             <Create @add="fetch" ref="create" />
         </template>
 
-        <SummaryView
-            v-else-if="currentView === 'summary'"
-            @back="currentView = 'list'"
-        />
+        <!-- Cash in the Field and Pending Collections open over the list as
+             modals; the component's own Back button (@back) closes them. -->
+        <div v-if="showFieldModal" class="modal-overlay active remit-view-overlay" @click.self="showFieldModal = false">
+            <div class="remit-view-dialog">
+                <FieldCollections :dropdowns="dropdowns" @back="showFieldModal = false" />
+            </div>
+        </div>
 
-        <FieldCollections
-            v-else-if="currentView === 'field'"
-            :dropdowns="dropdowns"
-            @back="currentView = 'list'"
-        />
+        <div v-if="showSummaryModal" class="modal-overlay active remit-view-overlay" @click.self="showSummaryModal = false">
+            <div class="remit-view-dialog">
+                <SummaryView @back="showSummaryModal = false" />
+            </div>
+        </div>
 
         <!-- A remittance opens over the list, like a payroll or a loan, so
              closing it returns to the same page, search and sort. -->
@@ -424,6 +442,9 @@ export default {
     data() {
         return {
             loading: false,
+            menuOpen: false,
+            showFieldModal: false,
+            showSummaryModal: false,
             currentPageUrl: null,
             lists: [],
             meta: {},
@@ -592,6 +613,18 @@ export default {
                 }
             });
         },
+        // Re-pull the list and the money figures on demand, like the Approvals
+        // sidebar refresh — the icon spins while the list is loading.
+        refresh() {
+            this.fetch();
+            if (this.isSalesRep) {
+                this.fetchMyHoldings();
+            } else {
+                this.fetchMetrics();
+                this.fetchUndepositedSummary();
+                this.fetchCashOnDrawer();
+            }
+        },
         fetchMyHoldings() {
             axios.get('/remittances', { params: { option: 'my_holdings' } })
                 .then(res => { this.myHoldings = res.data; })
@@ -698,6 +731,112 @@ export default {
 .filter-segment-btn.active .seg-count {
     background: rgba(255, 255, 255, 0.25);
     color: #fff;
+}
+
+/* The action buttons sit on the title row; the money figures drop to a band
+   below, so the two no longer compete for the same cramped right edge. */
+.header-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+
+.remit-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+}
+
+/* Equal-width cards that fill the row and stack cleanly on narrow screens. */
+.remit-metrics .cash-on-hand-card {
+    flex: 1 1 260px;
+    min-width: 0;
+}
+
+/* Spinning refresh icon, matching the Approvals sidebar refresh. */
+.header-actions .create-btn .spin {
+    animation: remit-refresh-spin 0.9s linear infinite;
+}
+
+@keyframes remit-refresh-spin {
+    to { transform: rotate(360deg); }
+}
+
+/* Hamburger menu holding the remittance actions (Refresh stays outside it). */
+.action-menu-wrap {
+    position: relative;
+}
+
+.action-menu-toggle.open {
+    background: var(--brt-c-f0f7f4, #f0f7f4);
+}
+
+.action-menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+}
+
+.action-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 1001;
+    min-width: 220px;
+    background: #fff;
+    border: 1px solid var(--brt-border, #e6ede9);
+    border-radius: 12px;
+    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+    padding: 0.35rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+}
+
+.action-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    width: 100%;
+    padding: 0.55rem 0.7rem;
+    border: 0;
+    background: transparent;
+    border-radius: 8px;
+    font-size: 0.86rem;
+    color: var(--brt-ink, #16322e);
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+
+.action-menu-item:hover {
+    background: var(--brt-c-f0f7f4, #f0f7f4);
+}
+
+.action-menu-item i {
+    color: var(--brt-primary, #3d8d7a);
+    font-size: 1rem;
+    flex-shrink: 0;
+}
+
+.action-menu-item--primary {
+    font-weight: 600;
+    color: var(--brt-primary, #3d8d7a);
+}
+
+/* Cash in the Field / Pending Collections shown over the list as modals. The
+   wrapped component brings its own card, so the dialog only sizes and scrolls. */
+.remit-view-overlay {
+    align-items: flex-start;
+    overflow-y: auto;
+    padding: 2rem 1rem;
+}
+
+.remit-view-dialog {
+    width: min(100%, 1100px);
+    margin: 0 auto;
 }
 
 .cash-on-hand-card {
